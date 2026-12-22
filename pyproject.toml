@@ -12,7 +12,13 @@ dependencies = [
     "pandas",
     "scikit-learn",
     "pyyaml",
+    "joblib",
+    "matplotlib",
+    "opencv-python-headless>=4.8",
 ]
+
+[dependency-groups]
+dev = ["pytest"]
 
 [tool.uv]
 package = false  # scripts run from the repo root; nothing to build or install

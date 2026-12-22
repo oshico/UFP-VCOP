@@ -18,8 +18,20 @@ description = "Kinetics-head predictions on validation videos (pipeline check)"
 run = "python infer.py --split validation --n 8"
 
 [tasks.all]
-description = "Milestone 2: train k=0,1,2, benchmark GPU cost, build results/ (overrides: `mise run all epochs=10`)"
+description = "Milestone 2 (revised): lecture pipeline, k=0,1,2, benchmark, robustness, results/ (overrides: `mise run all epochs=5`)"
 run = "bash scripts/run_all.sh"
+
+[tasks.test]
+description = "Check HOG, LBP, Otsu and segmentation against the lecture examples"
+run = "python -m pytest -q tests"
+
+[tasks.classic]
+description = "Lecture pipeline: segmentation + descriptors + classic ML (CPU)"
+run = "python classic.py"
+
+[tasks.robustness]
+description = "Trained models on degraded validation clips"
+run = "python robustness.py"
 
 [tasks.benchmark]
 description = "GPU cost of one training step per k, on synthetic batches"

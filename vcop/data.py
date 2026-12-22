@@ -48,7 +48,9 @@ def load_split(cfg, split):
                                 f"e.g. {missing.iloc[0]}")
 
     if cfg.get("debug_per_class"):
-        out = out.groupby("cls").head(cfg["debug_per_class"])
+        # take clips of different groups first, so that group k-fold also works on the subset
+        rank = out.groupby(["cls", "group"]).cumcount().sort_values(kind="stable").index
+        out = out.loc[rank].groupby("cls").head(cfg["debug_per_class"]).sort_index()
     return out.drop(columns="rel").reset_index(drop=True)
 
 
@@ -104,16 +106,42 @@ def norm_stats(checkpoint):
     return list(proc.image_mean), list(proc.image_std)
 
 
-def build_transform(cfg, train):
-    size = cfg["image_size"]
-    if train:
-        spatial = [v2.RandomResizedCrop(size, scale=tuple(cfg["crop_scale"]), antialias=True)]
-        spatial += [v2.RandomHorizontalFlip()] if cfg["hflip"] else []
-    else:
-        spatial = [v2.Resize(size, antialias=True), v2.CenterCrop(size)]  # = HF processor
+def eval_geometry(size):
+    """Resize short side + centre crop: identical to the checkpoint's own HF processor."""
+    return v2.Compose([v2.Resize(size, antialias=True), v2.CenterCrop(size)])
+
+
+def to_model_input(cfg):
+    """uint8 video -> normalised float32, with the checkpoint's mean/std."""
     mean, std = norm_stats(cfg["checkpoint"])
-    # v2 transforms draw random parameters once per call -> identical crop/flip on all frames
-    return v2.Compose([*spatial, v2.ToDtype(torch.float32, scale=True), v2.Normalize(mean, std)])
+    return v2.Compose([v2.ToDtype(torch.float32, scale=True), v2.Normalize(mean, std)])
+
+
+def build_transform(cfg, train):
+    """Training augmentation = crop, flip and colour change (lecture M7, slide 15).
+
+    v2 transforms draw random parameters once per call -> identical on all frames of a clip.
+    """
+    size = cfg["image_size"]
+    if not train:
+        return v2.Compose([eval_geometry(size), to_model_input(cfg)])
+    spatial = [v2.RandomResizedCrop(size, scale=tuple(cfg["crop_scale"]), antialias=True)]
+    spatial += [v2.RandomHorizontalFlip()] if cfg["hflip"] else []
+    j = cfg["color_jitter"]  # brightness, contrast, saturation; hue is kept (lipstick, make-up)
+    spatial += [v2.ColorJitter(j, j, j)] if j else []
+    return v2.Compose([*spatial, to_model_input(cfg)])
+
+
+def load_clip(path, cfg):
+    """Deterministic evaluation clip as uint8 (T, H, W, 3), before normalisation.
+
+    The hand-crafted pipeline and the robustness test start here, so every model sees exactly
+    the same 16 frames and the same crop.
+    """
+    frames = read_frames(path, lambda n: sample_indices(
+        n, cfg["num_frames"], cfg["sampling"], train=False, stride=cfg["dense_stride"]))
+    video = tv_tensors.Video(torch.from_numpy(frames).permute(0, 3, 1, 2))
+    return eval_geometry(cfg["image_size"])(video).permute(0, 2, 3, 1).contiguous().numpy()
 
 
 class ClipDataset(Dataset):

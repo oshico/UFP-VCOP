@@ -2,23 +2,34 @@
 
 VCOP 2026/27 (UFP). Effect of unfreezing the last *k* ∈ {0, 1, 2} Transformer blocks of
 `MCG-NJU/videomae-base-finetuned-kinetics` on accuracy and compute cost.
-**Current state: Milestone 2** (k = 0, 1, 2 trained and compared on validation; the test split is
-still untouched — it is only used for the final evaluation).
+**Current state: Milestone 2, revised after feedback.** The first version reached 100 % validation
+accuracy for every k, which compares nothing. This version adds (1) a pipeline built only with the
+techniques of the lectures, (2) a measurement of what the checkpoint knows before any training and
+(3) a robustness evaluation with the image operations of the lectures. The test split is still
+untouched. Portuguese guide with the slide -> code map: `docs/GUIA.md`.
 
 ```
 pyproject.toml         dependencies (uv.lock pins exact versions); mise.toml: Python, uv, tasks
 configs/base.yaml      all experiment settings (fixed by the assignment + group decisions)
 splits/                train.csv, validation.csv, test.csv provided by the teacher
 vcop/data.py           split loading, leakage check, decoding, temporal sampling, preprocessing
+vcop/classic/          lecture pipeline: segmentation.py, descriptors.py, features.py
+vcop/degrade.py        degradations, repairs and probes used by the robustness evaluation
 vcop/model.py          VideoMAE + Linear(768, 10), k-block unfreezing, optimiser groups
 vcop/utils.py          config overrides, seeding, environment info
+classic.py             hand-crafted features + SVM / Random Forest / ANN / k-NN (CPU)
+zeroshot.py            VideoMAE with its original Kinetics head: accuracy before any training
+robustness.py          all trained models on degraded / repaired / probe validation clips
+visualize.py           step-by-step figure of the lecture pipeline; gallery of errors
+tests/                 HOG, LBP, Otsu, morphology... against the worked examples of the slides
 train.py               train on train, model selection on validation (test is never read)
 infer.py               top-3 predictions on sample videos (Kinetics head or trained head)
 benchmark.py           GPU cost of one training step per k on synthetic batches (no dataset)
 report.py              runs/ -> results/: comparison table, confusion matrices, curves
 scripts/get_ucf101.sh  download UCF101 and extract the 10 classes
-scripts/run_all.sh     train k=0,1,2 with the same config + benchmark + report
-notebooks/             colab_milestone2.ipynb: the whole Milestone 2 pipeline on Colab
+scripts/run_all.sh     everything above, in order
+notebooks/             colab_milestone2_v2.ipynb: revised Milestone 2 on Colab
+                       colab_milestone2.ipynb: first version, kept with its original outputs
 results/               tables, figures and raw metrics of the runs (committed)
 ```
 
@@ -51,7 +62,9 @@ python infer.py --split validation --n 8              # 1. sanity check   (mise 
 python train.py --set k=0 debug_per_class=4 epochs=2  # 2. smoke test     (mise run train k=0 debug_per_class=4 epochs=2)
 python train.py --set k=0                             # 3. strategy A     (mise run train k=0)
 python infer.py --split validation --n 8 --weights runs/k0/best.pt
-bash scripts/run_all.sh                               # Milestone 2: k=0,1,2 + benchmark + report
+python -m pytest -q tests                             # 4. our descriptors vs. the slides
+python classic.py                                     # 5. lecture pipeline (mise run classic)
+bash scripts/run_all.sh                               # everything, including robustness + report
 ```
 Any config key can be overridden with `--set key=value`. Each run writes to `runs/k<k>/`:
 `best.pt` (only the trained weights: head + unfrozen blocks, a few KB for k=0) and
@@ -61,7 +74,7 @@ per-epoch history, validation per-class report and confusion matrix), plus
 `val_predictions.csv` (true class, prediction and confidence of every validation video, for
 the error analysis).
 
-**Milestone 2 in one command** (same overrides apply to all three strategies, so `k` stays the
+**Everything in one command** (same overrides apply to all three strategies, so `k` stays the
 only variable; run all three on the same GPU type):
 ```bash
 bash scripts/run_all.sh                     # real runs -> runs/ and results/
@@ -71,12 +84,11 @@ RUNS=runs_smoke OUT=results_smoke bash scripts/run_all.sh debug_per_class=4 epoc
 It runs `train.py` for k=0,1,2, then `benchmark.py` (GPU cost per training step on random
 tensors of the real input shape, with no video decoding) and `report.py`, which writes
 `results/comparison.md`, `per_class.md`, `top_confusions.md`, `confusion_k*.png`, `curves.png`
-and copies the raw `metrics.json`. The Colab version is `notebooks/colab_milestone2.ipynb`.
-`report.py` needs matplotlib for the figures (preinstalled on Colab; locally `uv add matplotlib`).
+and copies the raw `metrics.json`. The Colab version is `notebooks/colab_milestone2_v2.ipynb`.
 
 Step 1 checks the preprocessing before any training: with the original Kinetics-400 head,
-classes that also exist in Kinetics (playing guitar, playing violin, brushing teeth, push up,
-typing) should be predicted correctly. If they are not, the pipeline is wrong.
+classes that also exist in Kinetics (playing guitar, playing violin, brushing teeth, push up)
+should be predicted correctly. If they are not, the pipeline is wrong.
 
 ## Experimental protocol (preliminary)
 
@@ -85,11 +97,11 @@ typing) should be predicted correctly. If they are not, the pipeline is wrong.
 | Strategies | k=0: head only; k=1/2: head + last k blocks | Everything else frozen, including the pretrained pooling LayerNorm (`fc_norm`), so runs differ only by the k blocks |
 | Temporal sampling | `dense`: 16 frames, stride 4, random start (train) / centre clip (eval) | Same temporal scale as Kinetics training of the checkpoint (tubelets pair consecutive sampled frames); `uniform` (whole video) is the alternative to compare on validation |
 | Preprocessing | Eval: resize short side 224, centre crop 224, checkpoint mean/std | Identical to the checkpoint's `VideoMAEImageProcessor`, whose stats are read from the Hub |
-| Augmentation | RandomResizedCrop (scale 0.7–1), horizontal flip, same on all frames | Mild crops because Lipstick/EyeMakeup/BrushingTeeth differ by small face regions; no class depends on left/right |
+| Augmentation | RandomResizedCrop (scale 0.7–1), horizontal flip, brightness/contrast/saturation ±20 %, same on all frames | Mild crops because Lipstick/EyeMakeup/BrushingTeeth differ by small face regions; no class depends on left/right; hue is not changed because lipstick and make-up depend on it |
 | Optimiser | AdamW, lr 1e-3 (head) / 5e-5 (blocks), wd 0.05 (not on bias/LayerNorm) | One configuration for all k, so k remains the only variable |
-| Schedule | 1 epoch linear warm-up + cosine, max 20 epochs, grad clip 1.0 | |
+| Schedule | 1 epoch linear warm-up + cosine, max 10 epochs, grad clip 1.0 | |
 | Batch | 8, no accumulation | Fits a T4 in fp16 for k ≤ 2; Colab's 2 CPUs (video decoding) are the bottleneck |
-| Selection | Best val accuracy (ties: val loss), early stopping patience 5 | Accuracy is the main metric |
+| Selection | Lowest val loss, early stopping patience 3, min. decrease 0.01 | Val accuracy is saturated from epoch 1 and cannot choose an epoch (see below). Accuracy is still the metric reported |
 | Precision | fp16 + GradScaler on T4, bf16 on Ampere+ | Recommended mixed precision |
 | Seed | 42 | GPU kernels are not fully deterministic |
 
@@ -106,7 +118,46 @@ These values are a starting point and may only be changed based on **validation*
 - Frozen layers before the first trainable one build no autograd graph, so k=0 stores no
   backbone activations. Training cost therefore grows with k, as intended for the comparison.
 
-## Milestone 2 — preliminary results (validation only)
+## Lecture pipeline (`classic.py`)
+
+Same videos, same 16 frames and same 224x224 crop as VideoMAE; everything else is hand-crafted:
+
+grey + Gaussian 5x5 -> background (temporal median) -> |difference| -> max(15, Otsu) -> opening,
+closing, hole filling, connected components -> descriptors -> classifier.
+
+| Family | Values | Content |
+|---|---|---|
+| hog | 1764 | HOG of the frame (64x64, 8x8 cells, 16x16 blocks, 9 bins), mean over the clip |
+| lbp | 1024 | LBP histograms in a 2x2 grid |
+| color | 34 | HSV histograms, saturation used as mask of the hue |
+| edges | 16 | Canny edge density in a 4x4 grid |
+| shape | 36 | area, centroid, compactness, solidity, Euler number, PCA axis, Hu moments (mean, std) |
+| motion | 56 | moving fraction in a 4x4 grid; DFT over time of area and centroid (repetition rate) |
+| motion_hog | 1764 | HOG of the accumulated motion image |
+
+Features, classifier and hyper-parameters are chosen by 5-fold cross-validation **inside train**,
+with folds made of whole UCF101 groups. Validation only reports.
+
+## Robustness evaluation (`robustness.py`)
+
+The clean result is always reported first; this is an additional evaluation, not a harder dataset
+chosen to get errors. No model is trained or selected on degraded clips, the severities were fixed
+beforehand (gamma 3-4-5 and noise sigma 64 come from the slides), and every model receives exactly
+the same pixels. Three questions:
+
+1. **Does k matter when the input is not clean?** Noise, salt and pepper, low light, low contrast,
+   blur, three severities each.
+2. **Do the lecture filters help?** The same clips after Gaussian / median filter, histogram
+   equalisation of V, contrast stretching or Laplacian sharpening.
+3. **What does the model look at?** Static clip, shuffled frames, background only, foreground only,
+   greyscale. The last two masks come from our segmentation, so their quality depends on it.
+
+## Milestone 2 — revised results
+
+Not in the repository yet: run `notebooks/colab_milestone2_v2.ipynb` and commit `results/`
+(`pipelines.md`, `comparison.md`, `classic_ablation.md`, `robustness.md` and the figures).
+
+## Milestone 2 — first version (validation only)
 
 The numbers are generated, not typed: after the runs, `results/comparison.md` holds the
 comparison table (trainable parameters, accuracy, macro-F1, training time, time per epoch,
@@ -114,7 +165,8 @@ peak GPU memory, epochs run, GPU), `results/per_class.md` the per-class precisio
 `results/top_confusions.md` the most frequent class confusions, and `results/confusion_k*.png`
 and `results/curves.png` the confusion matrices and learning curves.
 
-First full run (seed 42, Colab T4, `bash scripts/run_all.sh`, config in `configs/base.yaml`):
+First full run (seed 42, Colab T4; max 20 epochs, patience 5, selection by accuracy, no colour
+augmentation; outputs in `notebooks/colab_milestone2.ipynb`):
 
 | Metric | k=0 | k=1 | k=2 |
 |---|---|---|---|
@@ -147,6 +199,12 @@ What this run does and does not show:
   time per epoch (almost equal, because 44-59 % of each epoch is spent waiting for video
   decoding) and the synthetic step time (which does grow with k).
 
+- **Why 100 %.** The checkpoint was already fine-tuned on Kinetics-400, which contains playing
+  guitar, playing violin, brushing teeth and push up, plus close labels such as using computer,
+  writing, applying cream and cutting/peeling food. In the sanity check of that notebook (8 videos of
+  6 classes, before any training) five classes already got such a label; JumpingJack did not.
+  `zeroshot.py` turns this observation into a number.
+
 All values come from **validation**; nothing here was computed on the test split.
 
 ## Known problems and limitations (Milestone 2)
@@ -155,11 +213,13 @@ All values come from **validation**; nothing here was computed on the test split
   of accuracy, and all strategies already score 100 %, so validation cannot tell them apart
   (see the results above). Only seed 42 is used; any difference found later on the test split
   should be checked with other seeds before claiming that one k is better.
-- **Stopping rule on a saturated metric.** Selecting by accuracy with a validation-loss
-  tie-break makes the best epoch (and so the epochs run and the total training time) depend on
-  tiny loss differences. A fixed number of epochs, or selecting by validation loss, would make
-  total time comparable; changing it must be justified with validation results and applied to
-  every k.
+- **Stopping rule changed.** The first version selected by accuracy and broke ties by loss, so
+  the number of epochs (7/13/17) depended on tiny loss differences. Now: lowest validation loss,
+  ignoring decreases below 0.01. The same rule is applied to every k.
+- **Segmentation assumes a still camera.** With camera motion the background model fails and the
+  whole frame looks like foreground. People who barely move (Typing) leave an almost empty mask.
+- **Hand-crafted features have no spatial alignment.** HOG is computed on the whole frame, so the
+  same action in another position gives another vector.
 - **Training time is not comparable by itself.** Early stopping makes the strategies run a
   different number of epochs, so compare *time per epoch* (and the synthetic benchmark), not the
   total.

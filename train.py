@@ -119,9 +119,10 @@ def main():
         print(" | ".join(f"{name} {v:.4f}" if isinstance(v, float) else f"{name} {v}"
                          for name, v in history[-1].items()))
 
-        score = (val["acc"], -val["loss"])  # main metric, ties broken by validation loss
-        if best is None or score > best:
-            best, best_epoch, bad = score, epoch, 0
+        # Accuracy saturates near 100 % on this validation set, so it cannot choose an epoch.
+        # The loss can; min_delta ignores the tiny decreases that only make training longer.
+        if best is None or val["loss"] < best - cfg["min_delta"]:
+            best, best_epoch, bad = val["loss"], epoch, 0
             torch.save(trainable_state(model), out / "best.pt")
         else:
             bad += 1

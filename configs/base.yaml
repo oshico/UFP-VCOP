@@ -18,6 +18,7 @@ sampling: dense           # dense: one 16-frame clip, fixed stride (same tempora
 dense_stride: 4           # 61 frames = 2.4 s at 25 fps (Kinetics: stride 4 at 30 fps)
 crop_scale: [0.7, 1.0]    # RandomResizedCrop area range (mild: classes depend on face/hands)
 hflip: true               # no class in the subset is left/right dependent
+color_jitter: 0.2         # brightness/contrast/saturation change (M7 s.15); hue is never changed
 
 lr_head: 1.0e-3           # AdamW; same values for every k, so k stays the only variable
 lr_backbone: 5.0e-5       # used only by unfrozen blocks (ignored when k=0)
@@ -26,8 +27,15 @@ batch_size: 8
 grad_accum: 1
 grad_clip: 1.0
 warmup_epochs: 1          # linear warm-up, then cosine decay
-epochs: 20
-patience: 5               # early stopping on val accuracy (tie-break: val loss)
+epochs: 10
+patience: 3               # early stopping on validation loss (accuracy is saturated) ...
+min_delta: 0.01           # ... counting only decreases larger than this
+
+# ---- Hand-crafted pipeline of the lectures (classic.py) ----------------------
+segmentation: median      # median | average | frame_diff   (M5 s.69-75)
+min_threshold: 15         # floor of the Otsu threshold, in grey levels (M5 s.75)
+hog_size: 64              # frames are reduced to 64x64 before HOG (8x8 cells, 16x16 blocks)
+cv_folds: 5               # group k-fold inside train, used to choose features and classifier
 
 # ---- Run --------------------------------------------------------------------
 seed: 42
