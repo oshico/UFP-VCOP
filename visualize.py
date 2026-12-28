@@ -2,7 +2,7 @@
 
     python visualize.py steps                      # one row per class, one column per step
     python visualize.py errors                     # validation videos the classic model got wrong
-    python visualize.py errors --run runs/k0       # same for a VideoMAE run
+    python visualize.py errors --run runs/<machine>/k0   # same for a VideoMAE run
 """
 import argparse
 from pathlib import Path
@@ -111,14 +111,18 @@ def main():
     ap.add_argument("what", choices=["steps", "errors"])
     ap.add_argument("--config", default="configs/base.yaml")
     ap.add_argument("--set", nargs="*", default=[])
-    ap.add_argument("--run", default="runs/classic")
+    ap.add_argument("--run", help="run folder (default: <output_dir>/<machine>/classic)")
     ap.add_argument("--out", default="results")
     ap.add_argument("--n", type=int, default=8, help="number of different confusions to show")
     args = ap.parse_args()
     cfg = load_config(args.config, args.set)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    steps_figure(cfg, out) if args.what == "steps" else errors_figure(cfg, args.run, out, args.n)
+    if args.what == "steps":
+        steps_figure(cfg, out)
+    else:
+        from vcop.device import run_root
+        errors_figure(cfg, args.run or run_root(cfg) / "classic", out, args.n)
 
 
 if __name__ == "__main__":

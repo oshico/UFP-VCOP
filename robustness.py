@@ -19,7 +19,7 @@ import numpy as np
 import torch
 
 from classic import select
-from train import amp_setup
+from vcop import device as dev
 from vcop.classic.features import clip_features
 from vcop.data import load_clip, load_split, to_model_input
 from vcop.degrade import conditions
@@ -40,7 +40,7 @@ def _job(job, cfg, with_features):
 @torch.no_grad()
 def predict(model, clips, transform, device, amp_dtype):
     x = torch.stack([transform(torch.from_numpy(c).permute(0, 3, 1, 2)) for c in clips]).to(device)
-    with torch.autocast(device.type, dtype=amp_dtype, enabled=amp_dtype != torch.float32):
+    with dev.autocast(device, amp_dtype):
         return model(pixel_values=x).logits.argmax(1).cpu().numpy()
 
 
@@ -51,9 +51,9 @@ def main():
     ap.add_argument("--only", nargs="*", help="subset of condition names")
     args = ap.parse_args()
     cfg = load_config(args.config, args.set)
-    runs = Path(cfg["output_dir"])
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    amp_dtype, _ = amp_setup(device)
+    device = dev.select(cfg["device"])
+    amp_dtype, use_scaler = dev.amp_setup(device)
+    runs = dev.run_root(cfg, device)
     df = load_split(cfg, "validation")
     y = df.label.to_numpy()
 
@@ -87,7 +87,7 @@ def main():
                   + "  ".join(f"{m} {a:.3f}" for m, a in acc.items())
                   + f"   [{time.perf_counter() - t0:.0f} s]", flush=True)
     (runs / "robustness.json").write_text(json.dumps(
-        {"env": env_info(), "n_videos": len(df), "rows": rows}, indent=2))
+        {"env": env_info(device, amp_dtype, use_scaler), "n_videos": len(df), "rows": rows}, indent=2))
 
 
 if __name__ == "__main__":

@@ -5,7 +5,7 @@ It answers how far the techniques of the course go on the same videos, the same 
 same splits given to VideoMAE, and it makes real mistakes that can be explained.
 
     python classic.py                              # features + model selection + validation
-    python classic.py --set segmentation=frame_diff output_dir=runs/seg_frame_diff
+    python classic.py --set segmentation=frame_diff output_dir=runs/<machine>/seg_frame_diff run_tag=
 
 Everything is chosen by group k-fold cross-validation INSIDE train; validation is only used to
 report. The test split is never read.
@@ -14,7 +14,6 @@ import argparse
 import json
 import time
 from functools import partial
-from pathlib import Path
 
 import joblib
 import numpy as np
@@ -28,6 +27,7 @@ from sklearn.svm import SVC
 
 from vcop.classic.features import FEATURE_SETS, FamilyScaler, clip_features
 from vcop.data import SPLITS, check_no_group_leakage, load_clip, load_split
+from vcop.device import run_root
 from vcop.utils import env_info, load_config, seed_everything, worker_pool
 
 
@@ -65,7 +65,7 @@ def main():
     args = ap.parse_args()
     cfg = load_config(args.config, args.set)
     seed_everything(cfg["seed"])
-    out = Path(cfg["output_dir"]) / "classic"
+    out = run_root(cfg) / "classic"  # same machine folder as the VideoMAE runs; computed on CPU
     out.mkdir(parents=True, exist_ok=True)
 
     splits = {s: load_split(cfg, s) for s in SPLITS}  # test: names only, for the leakage check
@@ -118,7 +118,7 @@ def main():
     joblib.dump({"model": model, "families": FEATURE_SETS[chosen["features"]], "cfg": cfg},
                 out / "model.joblib")
     (out / "metrics.json").write_text(json.dumps({
-        "config": cfg, "env": env_info(), "feature_dims": {k: v.shape[1] for k, v in f_train.items()},
+        "config": cfg, "env": env_info("cpu"), "feature_dims": {k: v.shape[1] for k, v in f_train.items()},
         "feature_time_s": round(feature_time, 1),
         "feature_ms_per_video": round(1000 * feature_time / (len(train) + len(val)), 1),
         "experiments": rows, "selected": chosen,

@@ -6,7 +6,6 @@ import argparse
 import json
 import math
 import time
-from pathlib import Path
 
 import numpy as np
 import torch
@@ -15,18 +14,11 @@ from sklearn.metrics import accuracy_score, classification_report, confusion_mat
 from torch.utils.data import DataLoader
 from transformers import get_cosine_schedule_with_warmup
 
+from vcop import device as dev
 from vcop.data import SPLITS, ClipDataset, check_no_group_leakage, load_split
 from vcop.model import (apply_strategy, build_model, count_parameters, load_trainable,
                         param_groups, trainable_state)
 from vcop.utils import env_info, load_config, seed_everything
-
-
-def amp_setup(device):
-    """bf16 on Ampere+ (A100/L4), fp16 + loss scaling on older GPUs (T4)."""
-    if device.type != "cuda":
-        return torch.float32, False
-    return (torch.bfloat16, False) if torch.cuda.get_device_capability()[0] >= 8 \
-        else (torch.float16, True)
 
 
 @torch.no_grad()
@@ -35,7 +27,7 @@ def evaluate(model, loader, device, amp_dtype):
     total_loss, labels, preds, confs = 0.0, [], [], []
     for x, y in loader:
         x, y = x.to(device, non_blocking=True), y.to(device, non_blocking=True)
-        with torch.autocast(device.type, dtype=amp_dtype, enabled=amp_dtype != torch.float32):
+        with dev.autocast(device, amp_dtype):
             logits = model(pixel_values=x).logits
         total_loss += F.cross_entropy(logits.float(), y, reduction="sum").item()
         labels.append(y.cpu().numpy())
@@ -54,16 +46,16 @@ def main():
     args = ap.parse_args()
     cfg = load_config(args.config, args.set)
     seed_everything(cfg["seed"])
-    out = Path(cfg["output_dir"]) / f"k{cfg['k']}"
+    device = dev.select(cfg["device"])
+    amp_dtype, use_scaler = dev.amp_setup(device)
+    out = dev.run_root(cfg, device) / f"k{cfg['k']}"
     out.mkdir(parents=True, exist_ok=True)
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    amp_dtype, use_scaler = amp_setup(device)
 
     # ---- data: the leakage check reads only the test file names, never its videos ----
     splits = {s: load_split(cfg, s) for s in SPLITS}
     check_no_group_leakage(splits)
     loader_kw = dict(batch_size=cfg["batch_size"], num_workers=cfg["num_workers"],
-                     pin_memory=device.type == "cuda", persistent_workers=cfg["num_workers"] > 0)
+                     pin_memory=dev.pin_memory(device), persistent_workers=cfg["num_workers"] > 0)
     train_loader = DataLoader(ClipDataset(splits["train"], cfg, train=True), shuffle=True,
                               generator=torch.Generator().manual_seed(cfg["seed"]), **loader_kw)
     val_loader = DataLoader(ClipDataset(splits["validation"], cfg, train=False), **loader_kw)
@@ -72,17 +64,17 @@ def main():
     model = apply_strategy(build_model(cfg), cfg["k"]).to(device)
     params = count_parameters(model)
     print(f"k={cfg['k']} | trainable {params['trainable']:,} / {params['total']:,} | "
-          f"train {len(splits['train'])} val {len(splits['validation'])} videos | {amp_dtype}")
+          f"train {len(splits['train'])} val {len(splits['validation'])} videos | "
+          f"{dev.backend(device)} {dev.device_name(device)} | {dev.precision(amp_dtype, use_scaler)}")
     trainable = [p for p in model.parameters() if p.requires_grad]
     optimizer = torch.optim.AdamW(param_groups(model, cfg))
     steps_per_epoch = math.ceil(len(train_loader) / cfg["grad_accum"])
     scheduler = get_cosine_schedule_with_warmup(
         optimizer, cfg["warmup_epochs"] * steps_per_epoch, cfg["epochs"] * steps_per_epoch)
-    scaler = torch.amp.GradScaler(enabled=use_scaler)
+    scaler = dev.grad_scaler(device, use_scaler)
 
     # ---- training ----
-    if device.type == "cuda":
-        torch.cuda.reset_peak_memory_stats()
+    dev.reset_peak_memory(device)
     history, best, best_epoch, bad, train_time = [], None, 0, 0, 0.0
     for epoch in range(1, cfg["epochs"] + 1):
         model.train()  # no dropout in this checkpoint; the frozen prefix builds no autograd graph
@@ -91,7 +83,7 @@ def main():
         for step, (x, y) in enumerate(train_loader, 1):
             data_wait += time.perf_counter() - t_ready  # time blocked on the DataLoader (decoding)
             x, y = x.to(device, non_blocking=True), y.to(device, non_blocking=True)
-            with torch.autocast(device.type, dtype=amp_dtype, enabled=amp_dtype != torch.float32):
+            with dev.autocast(device, amp_dtype):
                 logits = model(pixel_values=x).logits
             loss = F.cross_entropy(logits.float(), y)
             scaler.scale(loss / cfg["grad_accum"]).backward()
@@ -106,8 +98,7 @@ def main():
             run_correct += (logits.argmax(1) == y).sum().item()
             seen += len(y)
             t_ready = time.perf_counter()
-        if device.type == "cuda":
-            torch.cuda.synchronize()
+        dev.synchronize(device)
         epoch_time = time.perf_counter() - t0
         train_time += epoch_time  # training only, validation excluded
 
@@ -131,7 +122,7 @@ def main():
                 break
 
     # ---- report on validation with the selected epoch ----
-    peak_mem = round(torch.cuda.max_memory_allocated() / 2**30, 2) if device.type == "cuda" else None
+    peak_mem = dev.peak_memory_gb(device)
     val = evaluate(load_trainable(model, out / "best.pt"), val_loader, device, amp_dtype)
     labels = list(range(len(cfg["classes"])))
     # one row per validation video (same order as splits/validation.csv) for error analysis
@@ -139,7 +130,7 @@ def main():
         pred=[cfg["classes"][i] for i in val["p"]], confidence=val["conf"].round(4))
     pred_df.to_csv(out / "val_predictions.csv", index=False)
     results = {
-        "config": cfg, "env": env_info(), "parameters": params,
+        "config": cfg, "env": env_info(device, amp_dtype, use_scaler), "parameters": params,
         "epochs_run": len(history), "best_epoch": best_epoch,
         "train_time_s": round(train_time, 1),
         "train_time_per_epoch_s": round(train_time / len(history), 1),
