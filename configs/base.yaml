@@ -39,7 +39,7 @@ cv_folds: 5               # group k-fold inside train, used to choose features a
 
 # ---- Run --------------------------------------------------------------------
 seed: 42
-device: auto              # auto | cuda (NVIDIA) | rocm (AMD) | xpu (Intel Arc) | cpu; see vcop/device.py
+device: auto              # auto | cuda (NVIDIA) | xpu (Intel Arc) | cpu; see vcop/device.py
 num_workers: 2            # Colab has 2 CPU cores. More workers decode faster on a desktop, but
                           #   also change the per-worker augmentation random streams: keep the
                           #   same value for the k=0,1,2 runs that are compared

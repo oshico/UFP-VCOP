@@ -60,7 +60,7 @@ def hardware(env):
 
 def check_same_hardware(runs, bench, allow_mixed=False):
     """The k=0,1,2 comparison is only valid if all runs used the same GPU model and precision
-    (fp16 on a T4 vs. bf16 on an A100, or CUDA vs. ROCm, would be confounded with k).
+    (fp16 on a GTX 1650 Super vs. bf16 on an Arc B580, or CUDA vs. XPU, would be confounded with k).
     Raises SystemExit unless allow_mixed; returns the list of warnings printed."""
     sources = {f"k={k}": m["env"] for k, m in runs.items()}
     if bench:

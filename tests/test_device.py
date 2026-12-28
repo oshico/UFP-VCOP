@@ -18,7 +18,7 @@ def test_auto_never_fails():
     assert dev.select("auto").type in ("cuda", "xpu", "cpu")
 
 
-@pytest.mark.parametrize("kind", ["cuda", "rocm", "xpu"])
+@pytest.mark.parametrize("kind", ["cuda", "xpu"])
 def test_missing_gpu_is_an_error(kind, monkeypatch):
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     monkeypatch.setattr(dev, "_xpu_available", lambda: False)
@@ -31,33 +31,18 @@ def test_unknown_device_name():
         dev.select("gpu")
 
 
-def test_rocm_and_cuda_are_not_confused(monkeypatch):
-    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
-    monkeypatch.setattr(torch.version, "hip", "7.0", raising=False)   # pretend: ROCm build
-    assert dev.backend(dev.select("rocm")) == "ROCm"
-    with pytest.raises(RuntimeError, match="ROCm"):
-        dev.select("cuda")
-    monkeypatch.setattr(torch.version, "hip", None, raising=False)    # pretend: CUDA build
-    assert dev.backend(dev.select("cuda")) == "CUDA"
-    with pytest.raises(RuntimeError, match="not a ROCm build"):
-        dev.select("rocm")
-
-
 @pytest.mark.parametrize("capability, expected", [((7, 5), (torch.float16, True)),   # T4, GTX 16xx
                                                   ((8, 9), (torch.bfloat16, False))])  # L4
 def test_nvidia_precision_rule_unchanged(capability, expected, monkeypatch):
-    monkeypatch.setattr(torch.version, "hip", None, raising=False)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda d=None: capability)
     assert dev.amp_setup(torch.device("cuda")) == expected
 
 
-@pytest.mark.parametrize("bf16, expected", [(True, (torch.bfloat16, False)),
+@pytest.mark.parametrize("bf16, expected", [(True, (torch.bfloat16, False)),    # Arc B580
                                             (False, (torch.float16, True))])
-def test_rocm_asks_the_backend_not_the_capability(bf16, expected, monkeypatch):
-    monkeypatch.setattr(torch.version, "hip", "7.0", raising=False)
-    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda d=None: (11, 0))  # meaningless
-    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda including_emulation=True: bf16)
-    assert dev.amp_setup(torch.device("cuda")) == expected
+def test_xpu_asks_the_backend(bf16, expected, monkeypatch):
+    monkeypatch.setattr(torch.xpu, "is_bf16_supported", lambda including_emulation=True: bf16)
+    assert dev.amp_setup(torch.device("xpu")) == expected
 
 
 def test_run_root():
@@ -81,7 +66,7 @@ def test_report_refuses_mixed_hardware():
         check_same_hardware(mixed, None)
     assert len(check_same_hardware(mixed, None, allow_mixed=True)) == 2   # gpu and precision
     with pytest.raises(SystemExit, match="differ in backend"):
-        check_same_hardware(same, {"env": _run("Tesla T4", backend="ROCm")["env"]})
+        check_same_hardware(same, {"env": _run("Tesla T4", backend="XPU")["env"]})
 
 
 def test_report_warns_on_old_metrics():
@@ -97,3 +82,10 @@ def test_report_finds_the_machine_folder(tmp_path):
     (tmp_path / "nvidia-l4" / "classic" / "metrics.json").write_text("{}")
     with pytest.raises(SystemExit, match="several machines"):
         resolve_runs_dir(tmp_path)
+
+
+def test_right_build_without_gpu_points_to_the_driver(monkeypatch):
+    monkeypatch.setattr(dev, "_xpu_available", lambda: False)
+    monkeypatch.setattr(dev, "_build", lambda: "XPU")
+    with pytest.raises(RuntimeError, match="intel-compute-runtime"):
+        dev.select("xpu")

@@ -1,6 +1,6 @@
 """Validate a machine in seconds, without the dataset or the checkpoint download.
 
-Prints the backend (CUDA / ROCm / XPU / CPU), device, driver and library versions, and the
+Prints the backend (CUDA / XPU / CPU), device, driver and library versions, and the
 precision train.py would use; then runs training steps of a randomly initialised VideoMAE-base
 (same architecture and input shape as the real model, strategy k=2) on random tensors, with the
 same autocast + GradScaler code as train.py, and checks that the loss and gradients are finite.
@@ -35,11 +35,11 @@ def main():
 
     print(f"OS         {platform.system()} {platform.release()} ({platform.machine()})")
     print(f"Python     {platform.python_version()}")
-    print(f"PyTorch    {torch.__version__}  (cuda {torch.version.cuda}, hip "
-          f"{getattr(torch.version, 'hip', None)}, xpu {getattr(torch.version, 'xpu', None)})")
+    print(f"PyTorch    {torch.__version__}  (cuda {torch.version.cuda}, "
+          f"xpu {getattr(torch.version, 'xpu', None)})")
     print(f"transformers {transformers.__version__}")
-    print(f"Visible    cuda/rocm: {torch.cuda.device_count() if torch.cuda.is_available() else 0}, "
-          f"xpu: {torch.xpu.device_count() if hasattr(torch, 'xpu') and torch.xpu.is_available() else 0}")
+    print(f"Visible    cuda: {torch.cuda.device_count() if torch.cuda.is_available() else 0}, "
+          f"xpu: {torch.xpu.device_count() if torch.xpu.is_available() else 0}")
     try:
         device = dev.select(cfg["device"])
     except (RuntimeError, ValueError) as e:

@@ -6,8 +6,8 @@ uv = "0.11"     # lock file generated with uv 0.11
 _.python.venv = { path = ".venv", create = true }  # auto-activated when you cd into the repo
 
 [tasks.setup]
-description = "Install the locked dependencies + one PyTorch backend: `mise run setup cuda|rocm|xpu|cpu`"
-usage = 'arg "<backend>" help="cpu | cuda (NVIDIA) | rocm (AMD, Linux) | xpu (Intel Arc)" { choices "cpu" "cuda" "rocm" "xpu" }'
+description = "Install the locked dependencies + one PyTorch backend: `mise run setup cuda|xpu|cpu`"
+usage = 'arg "<backend>" help="cuda (NVIDIA) | xpu (Intel Arc) | cpu" { choices "cuda" "xpu" "cpu" }'
 run = "uv sync --locked --extra ${usage_backend?}"
 
 [tasks.check]

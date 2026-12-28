@@ -1,13 +1,9 @@
 """Device handling for every script: which device, which precision, and backend-neutral helpers.
 
-PyTorch exposes AMD GPUs (ROCm/HIP builds) through the same `cuda` device type as NVIDIA GPUs,
-so the device type alone does not say which hardware ran. `backend()` records the real one:
-CUDA (NVIDIA), ROCm (AMD), XPU (Intel Arc / Core Ultra) or CPU.
-
+Supported: NVIDIA GPUs (CUDA), Intel Arc GPUs (XPU) and CPU, on Linux and Colab.
 Config key `device` (override with `--set device=...`):
-    auto   first available of CUDA/ROCm, then XPU, then CPU
+    auto   CUDA if available, then XPU, then CPU
     cuda   NVIDIA GPU, error if not available
-    rocm   AMD GPU (needs a ROCm build of PyTorch), error if not available
     xpu    Intel GPU, error if not available
     cpu    always available
 An index can be added (cuda:1, xpu:0).
@@ -19,21 +15,15 @@ from pathlib import Path
 
 import torch
 
-CHOICES = ("auto", "cuda", "rocm", "xpu", "cpu")
+CHOICES = ("auto", "cuda", "xpu", "cpu")
 
 
 def _xpu_available():
     return hasattr(torch, "xpu") and torch.xpu.is_available()
 
 
-def _is_rocm():
-    return getattr(torch.version, "hip", None) is not None
-
-
 def _build():
     """Which accelerator this PyTorch build was made for (not whether a GPU is present)."""
-    if _is_rocm():
-        return "ROCm"
     if torch.version.cuda:
         return "CUDA"
     if getattr(torch.version, "xpu", None):
@@ -54,27 +44,25 @@ def select(requested="auto"):
         return torch.device("xpu") if _xpu_available() else torch.device("cpu")
     if kind == "cpu":
         return torch.device("cpu")
-    hint = (f"This PyTorch is a {_build()} build ({torch.__version__}). Install the matching one "
-            f"(uv sync --extra {kind}) and run `python check_env.py`, or use --set device=auto.")
+    wanted = {"cuda": "CUDA", "xpu": "XPU"}[kind]
+    if _build() == wanted:  # right PyTorch, so the GPU or its driver is not visible
+        driver = {"cuda": "the NVIDIA driver (nvidia-smi)",
+                  "xpu": "the Intel GPU runtime (intel-compute-runtime, level-zero-loader)"}[kind]
+        hint = f"PyTorch is the {wanted} build ({torch.__version__}); check {driver}."
+    else:
+        hint = (f"This PyTorch is a {_build()} build ({torch.__version__}). Install the matching one "
+                f"(uv sync --extra {kind}) and run `python check_env.py`, or use --set device=auto.")
     if kind == "xpu":
         if not _xpu_available():
             raise RuntimeError(f"device=xpu requested but no Intel GPU is available. {hint}")
         return torch.device("xpu" + suffix)
-    # cuda and rocm both appear as torch 'cuda'; tell them apart so a request is never misread
-    if kind == "cuda" and _is_rocm():
-        raise RuntimeError(f"device=cuda requested but this is a ROCm (AMD) build; use device=rocm. {hint}")
-    if kind == "rocm" and not _is_rocm():
-        raise RuntimeError(f"device=rocm requested but this is not a ROCm build. {hint}")
     if not torch.cuda.is_available():
-        raise RuntimeError(f"device={kind} requested but no {'AMD' if kind == 'rocm' else 'NVIDIA'} "
-                           f"GPU is available to PyTorch. {hint}")
+        raise RuntimeError(f"device=cuda requested but no NVIDIA GPU is available to PyTorch. {hint}")
     return torch.device("cuda" + suffix)
 
 
 def backend(device):
-    if device.type == "cuda":
-        return "ROCm" if _is_rocm() else "CUDA"
-    return {"xpu": "XPU", "cpu": "CPU"}.get(device.type, device.type.upper())
+    return {"cuda": "CUDA", "xpu": "XPU", "cpu": "CPU"}.get(device.type, device.type.upper())
 
 
 def _accel(device):
@@ -86,21 +74,20 @@ def amp_setup(device):
     """(autocast dtype, use GradScaler).
 
     NVIDIA: bf16 on compute capability >= 8 (Ampere+: A100, L4, RTX 30xx), fp16 + loss scaling
-    below (T4, GTX 16xx, RTX 20xx). Same rule as before, so Colab runs are unchanged; it is not
-    `is_bf16_supported()`, which also returns True on a T4 through emulation.
-    AMD / Intel: the compute capability means nothing there, so ask the backend whether bf16 is
-    supported natively. CPU: fp32, no autocast.
+    below (T4, GTX 1650 Super, RTX 20xx). Same rule as before, so Colab runs are unchanged; it is
+    not `is_bf16_supported()`, which also returns True on a T4 through emulation.
+    Intel: there is no compute capability, so ask the backend whether bf16 is supported natively
+    (Arc B580: yes). CPU: fp32, no autocast.
     """
     b = backend(device)
     if b == "CUDA":
         return (torch.bfloat16, False) if torch.cuda.get_device_capability(device)[0] >= 8 \
             else (torch.float16, True)
-    if b in ("ROCm", "XPU"):
-        mod = _accel(device)
+    if b == "XPU":
         try:
-            bf16 = mod.is_bf16_supported(including_emulation=False)
+            bf16 = torch.xpu.is_bf16_supported(including_emulation=False)
         except TypeError:  # older signature without the argument
-            bf16 = mod.is_bf16_supported()
+            bf16 = torch.xpu.is_bf16_supported()
         return (torch.bfloat16, False) if bf16 else (torch.float16, True)
     return torch.float32, False
 
@@ -144,13 +131,10 @@ def peak_memory_gb(device):
 
 
 def cpu_name():
-    try:
-        for line in Path("/proc/cpuinfo").read_text().splitlines():
-            if line.startswith("model name"):
-                return line.split(":", 1)[1].strip()
-    except OSError:
-        pass
-    return platform.processor() or platform.machine() or "cpu"
+    for line in Path("/proc/cpuinfo").read_text().splitlines():  # Linux / Colab
+        if line.startswith("model name"):
+            return line.split(":", 1)[1].strip()
+    return platform.machine() or "cpu"
 
 
 def device_name(device):
@@ -176,10 +160,6 @@ def versions(device):
         info["cudnn"] = torch.backends.cudnn.version()
         info["compute_capability"] = ".".join(map(str, torch.cuda.get_device_capability(device)))
         info["driver"] = _nvidia_driver()
-    elif b == "ROCm":
-        info["hip"] = torch.version.hip
-        info["gcn_arch"] = getattr(torch.cuda.get_device_properties(device), "gcnArchName", None)
-        info["kernel"] = platform.release()  # amdgpu ships with the Linux kernel
     elif b == "XPU":
         info["xpu"] = getattr(torch.version, "xpu", None)
         props = torch.xpu.get_device_properties(device)

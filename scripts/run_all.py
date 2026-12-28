@@ -4,10 +4,10 @@
     python scripts/run_all.py epochs=5                 # shared override (same for every k)
     python scripts/run_all.py --runs runs_smoke --out results_smoke debug_per_class=4 epochs=2
 
-Works on Linux, Windows, macOS and Colab. <machine> is the GPU name (or cpu-<model>), from
-`run_tag` in configs/base.yaml, so runs from different machines never mix. Run the three
-strategies on the SAME GPU type: fp16 (T4, GTX 16xx) vs bf16 (Ampere+, Arc, recent AMD) and
-different memory/speed would otherwise be confounded with k; report.py refuses mixed runs.
+<machine> is the GPU name (or cpu-<model>), from `run_tag` in configs/base.yaml, so runs from
+different machines never mix. Run the three strategies on the SAME GPU type: fp16 (T4, GTX 1650
+Super) vs bf16 (Ampere+, Arc B580) and different memory/speed would otherwise be confounded with
+k; report.py refuses mixed runs.
 The test split is never evaluated.
 """
 import argparse

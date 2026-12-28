@@ -3,14 +3,14 @@
     python scripts/get_ucf101.py            # DEST = data
     python scripts/get_ucf101.py /content/data
 
-Works on Linux, macOS, Windows and Colab. The download resumes if interrupted. Extraction uses the
-first tool found among unrar, 7z / 7zz, bsdtar (libarchive, reads RAR4) and, on Windows, the
-built-in tar.exe (also libarchive). The class list is read from configs/base.yaml.
+Linux and Colab. The download resumes if interrupted (the UCF server often drops long
+connections). Extraction uses the first tool found among unrar, 7z / 7zz and bsdtar (libarchive);
+on Colab (root + apt-get) unrar is installed if none is present, as the old .sh script did.
+The class list is read from configs/base.yaml.
 """
 import argparse
 import http.client
 import os
-import platform
 import shutil
 import subprocess
 import sys
@@ -63,19 +63,17 @@ def download(url, dest, attempts=30):
 def extract_cmd(rar, dest, classes):
     members = [f"UCF-101/{c}/*" for c in classes]
     if not any(map(shutil.which, ("unrar", "7z", "7zz", "bsdtar"))) and shutil.which("apt-get") \
-            and hasattr(os, "geteuid") and os.geteuid() == 0:  # Colab: root + apt, as before
+            and os.geteuid() == 0:  # Colab: root + apt, as before
         subprocess.run(["apt-get", "-qq", "install", "-y", "unrar"], check=False)
     if exe := shutil.which("unrar"):
         return [exe, "x", "-o+", "-idq", str(rar), *members, str(dest) + "/"]
     if exe := shutil.which("7z") or shutil.which("7zz"):
         return [exe, "x", "-y", "-bso0", "-bsp0", f"-o{dest}", str(rar), *members]
-    if exe := shutil.which("bsdtar") or (platform.system() == "Windows" and shutil.which("tar")):
+    if exe := shutil.which("bsdtar"):
         return [exe, "-xf", str(rar), "-C", str(dest), *members]
     raise SystemExit(
-        "No RAR extractor found. Install one of:\n"
-        "  Arch: sudo pacman -S unrar   (or 7zip / libarchive for bsdtar)\n"
-        "  Debian/Ubuntu/Colab: sudo apt-get install -y unrar\n"
-        "  macOS: brew install libarchive   Windows 10+: tar.exe is built in, or install 7-Zip")
+        "No RAR extractor found. Install one: sudo pacman -S unrar (or 7zip, or libarchive for\n"
+        "bsdtar); on Debian/Ubuntu: sudo apt-get install -y unrar")
 
 
 def main():

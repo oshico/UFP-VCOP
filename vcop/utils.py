@@ -27,7 +27,7 @@ def load_config(path, overrides=()):
 def seed_everything(seed):
     random.seed(seed)
     np.random.seed(seed)
-    torch.manual_seed(seed)  # also seeds CUDA/ROCm/XPU and the DataLoader worker seeds
+    torch.manual_seed(seed)  # also seeds CUDA/XPU and the DataLoader worker seeds
 
 
 def _one_thread():
