@@ -6,12 +6,17 @@ uv = "0.11"     # lock file generated with uv 0.11
 _.python.venv = { path = ".venv", create = true }  # auto-activated when you cd into the repo
 
 [tasks.setup]
-description = "Install the locked dependencies into .venv"
-run = "uv sync --locked"
+description = "Install the locked dependencies + one PyTorch backend: `mise run setup cuda|rocm|xpu|cpu`"
+usage = 'arg "<backend>" help="cpu | cuda (NVIDIA) | rocm (AMD, Linux) | xpu (Intel Arc)" { choices "cpu" "cuda" "rocm" "xpu" }'
+run = "uv sync --locked --extra ${usage_backend?}"
+
+[tasks.check]
+description = "Backend, GPU, drivers, precision + one training step on random tensors (no dataset)"
+run = "python check_env.py"
 
 [tasks.data]
 description = "Download UCF101 and extract the 10 project classes into data/"
-run = "bash scripts/get_ucf101.sh data"
+run = "python scripts/get_ucf101.py data"
 
 [tasks.sanity]
 description = "Kinetics-head predictions on validation videos (pipeline check)"
@@ -19,7 +24,7 @@ run = "python infer.py --split validation --n 8"
 
 [tasks.all]
 description = "Milestone 2 (revised): lecture pipeline, k=0,1,2, benchmark, robustness, results/ (overrides: `mise run all epochs=5`)"
-run = "bash scripts/run_all.sh"
+run = "python scripts/run_all.py"
 
 [tasks.test]
 description = "Check HOG, LBP, Otsu and segmentation against the lecture examples"

@@ -9,14 +9,13 @@ to validation. A high accuracy means the task was mostly solved before our train
 import argparse
 import json
 from collections import Counter, defaultdict
-from pathlib import Path
 
 import torch
 from sklearn.metrics import accuracy_score, f1_score
 from torch.utils.data import DataLoader
 from transformers import VideoMAEForVideoClassification
 
-from train import amp_setup
+from vcop import device as dev
 from vcop.data import ClipDataset, load_split
 from vcop.utils import env_info, load_config, seed_everything
 
@@ -27,7 +26,7 @@ def kinetics_labels(model, df, cfg, device, amp_dtype):
                         num_workers=cfg["num_workers"])
     out = []
     for x, _ in loader:
-        with torch.autocast(device.type, dtype=amp_dtype, enabled=amp_dtype != torch.float32):
+        with dev.autocast(device, amp_dtype):
             out += model(pixel_values=x.to(device)).logits.argmax(1).tolist()
     return [model.config.id2label[i] for i in out]
 
@@ -39,8 +38,8 @@ def main():
     args = ap.parse_args()
     cfg = load_config(args.config, args.set)
     seed_everything(cfg["seed"])
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    amp_dtype, _ = amp_setup(device)
+    device = dev.select(cfg["device"])
+    amp_dtype, use_scaler = dev.amp_setup(device)
     model = VideoMAEForVideoClassification.from_pretrained(cfg["checkpoint"]).eval().to(device)
 
     train, val = load_split(cfg, "train"), load_split(cfg, "validation")
@@ -59,10 +58,10 @@ def main():
         print(f"{c:<17} recall {per_class[c]['recall']:.2f}  {per_class[c]['top_kinetics_labels']}")
     acc = accuracy_score(val.cls, pred)
     f1 = f1_score(val.cls, pred, labels=cfg["classes"], average="macro", zero_division=0)
-    out = Path(cfg["output_dir"])
+    out = dev.run_root(cfg, device)
     out.mkdir(parents=True, exist_ok=True)
     (out / "zeroshot.json").write_text(json.dumps(
-        {"env": env_info(), "acc": acc, "macro_f1": f1, "per_class": per_class,
+        {"env": env_info(device, amp_dtype, use_scaler), "acc": acc, "macro_f1": f1, "per_class": per_class,
          "translation": translate}, indent=2))
     print(f"no training: val acc {acc:.4f}, macro-F1 {f1:.4f}")
 

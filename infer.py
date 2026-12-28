@@ -5,7 +5,7 @@ PlayingGuitar clip should map to "playing guitar"; wrong preprocessing gives non
 With --weights the trained 10-class head (+ unfrozen blocks) from train.py is used.
 
     python infer.py --split validation --n 8
-    python infer.py --split validation --n 8 --weights runs/k0/best.pt
+    python infer.py --split validation --n 8 --weights runs/<machine>/k0/best.pt
 """
 import argparse
 from pathlib import Path
@@ -13,6 +13,7 @@ from pathlib import Path
 import torch
 from transformers import VideoMAEForVideoClassification
 
+from vcop import device as dev
 from vcop.data import ClipDataset, load_split
 from vcop.model import build_model, load_trainable
 from vcop.utils import load_config
@@ -25,9 +26,10 @@ def main():
     ap.add_argument("--split", default="validation", choices=["train", "validation"])
     ap.add_argument("--n", type=int, default=8)
     ap.add_argument("--weights", help="best.pt from train.py; omit to use the Kinetics head")
+    ap.add_argument("--set", nargs="*", default=[], help="config overrides, e.g. device=cpu")
     args = ap.parse_args()
-    cfg = load_config(args.config)
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    cfg = load_config(args.config, args.set)
+    device = dev.select(cfg["device"])
 
     if args.weights:
         model = load_trainable(build_model(cfg), args.weights)

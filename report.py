@@ -1,7 +1,8 @@
 """Aggregate all the runs into the comparison tables and figures (validation only).
 
-    python report.py                        # reads runs/k*/metrics.json (+ runs/benchmark.json)
-    python report.py --runs runs --out results
+    python report.py --runs runs/<machine>  # reads k*/metrics.json (+ benchmark.json) there
+    python report.py --runs runs/<machine> --out results
+    (runs from train.py go to runs/<machine>/, see run_tag in configs/base.yaml)
 
 Writes to --out (small files, meant to be committed): comparison.md/.csv, per_class.md,
 top_confusions.md, confusion_*.png, curves.png, and a copy of every raw metrics file. If they
@@ -23,12 +24,65 @@ def load_json(path):
     return json.loads(Path(path).read_text()) if Path(path).exists() else None
 
 
+def resolve_runs_dir(runs_dir):
+    """Accept runs/ as well as runs/<machine>/: if runs/ holds no run itself but exactly one machine
+    folder, use that one; with several, ask which (never mix machines silently)."""
+    runs_dir = Path(runs_dir)
+    def has_runs(d):
+        return any(d.glob("k*/metrics.json")) or (d / "classic" / "metrics.json").exists()
+    if has_runs(runs_dir) or not runs_dir.is_dir():
+        return runs_dir
+    machines = sorted(d for d in runs_dir.iterdir() if d.is_dir() and has_runs(d))
+    if len(machines) == 1:
+        print(f"Using {machines[0]}")
+        return machines[0]
+    if machines:
+        raise SystemExit(f"{runs_dir} holds runs from several machines; choose one with --runs:\n"
+                         + "\n".join(f"  {d}" for d in machines))
+    return runs_dir
+
+
 def load_runs(runs_dir):
     runs = {}
     for path in sorted(Path(runs_dir).glob("k*/metrics.json")):
         m = json.loads(path.read_text())
         runs[m["config"]["k"]] = m
     return dict(sorted(runs.items()))
+
+
+HARDWARE_KEYS = ("backend", "gpu", "precision")
+
+
+def hardware(env):
+    """(backend, gpu, precision) of a run; None where an older metrics.json did not record it."""
+    return tuple(env.get(key) for key in HARDWARE_KEYS)
+
+
+def check_same_hardware(runs, bench, allow_mixed=False):
+    """The k=0,1,2 comparison is only valid if all runs used the same GPU model and precision
+    (fp16 on a T4 vs. bf16 on an A100, or CUDA vs. ROCm, would be confounded with k).
+    Raises SystemExit unless allow_mixed; returns the list of warnings printed."""
+    sources = {f"k={k}": m["env"] for k, m in runs.items()}
+    if bench:
+        sources["benchmark"] = bench["env"]
+    seen = {name: hardware(env) for name, env in sources.items()}
+    warnings = []
+    if any(None in hw for hw in seen.values()):
+        old = [name for name, hw in seen.items() if None in hw]
+        warnings.append(f"WARNING: {', '.join(old)} predate backend/precision logging; "
+                        f"only the GPU name can be compared for them.")
+    for i, key in enumerate(HARDWARE_KEYS):
+        values = {name: hw[i] for name, hw in seen.items() if hw[i] is not None}
+        if len(set(values.values())) > 1:
+            detail = ", ".join(f"{name}: {v}" for name, v in values.items())
+            msg = f"runs differ in {key} ({detail}); the k comparison is not valid."
+            if not allow_mixed:
+                raise SystemExit(f"ERROR: {msg}\nRe-run them on the same GPU type, or pass "
+                                 f"--allow-mixed to write the tables anyway (marked as mixed).")
+            warnings.append(f"WARNING: {msg}")
+    for w in warnings:
+        print(w)
+    return warnings
 
 
 def best_epoch_row(m):
@@ -75,6 +129,8 @@ def comparison_rows(runs, bench):
             lambda m: fmt(data_wait_share(m), ".0f", " %"))),
         ("Peak GPU memory, real run (GB)", per_k(lambda m: fmt(m["peak_gpu_mem_gb"]))),
         ("GPU", per_k(lambda m: m["env"]["gpu"])),
+        ("Backend / precision", per_k(
+            lambda m: f"{m['env'].get('backend', 'n/a')} / {m['env'].get('precision', 'n/a')}")),
     ]
     if bench:
         res = bench["results"]
@@ -88,10 +144,11 @@ def comparison_rows(runs, bench):
     return rows
 
 
-def write_comparison(runs, bench, out):
+def write_comparison(runs, bench, out, warnings=()):
     rows = comparison_rows(runs, bench)
     head = ["Metric"] + [f"k={k}" for k in runs]
-    md = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
+    md = [f"> {w}" for w in warnings] + ([""] if warnings else [])
+    md += ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
     md += ["| " + " | ".join([label, *values]) + " |" for label, values in rows]
     (out / "comparison.md").write_text("\n".join(md) + "\n", encoding="utf-8")
     with open(out / "comparison.csv", "w", newline="", encoding="utf-8") as f:
@@ -263,22 +320,25 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--runs", default="runs")
     ap.add_argument("--out", default="results")
+    ap.add_argument("--allow-mixed", action="store_true",
+                    help="write the tables even if the k runs come from different GPUs/precisions")
     args = ap.parse_args()
 
-    runs_dir, out = Path(args.runs), Path(args.out)
+    runs_dir, out = resolve_runs_dir(args.runs), Path(args.out)
     runs = load_runs(runs_dir)
     classic = load_json(runs_dir / "classic" / "metrics.json")
     zeroshot, bench, rob = (load_json(runs_dir / f"{n}.json")
                             for n in ("zeroshot", "benchmark", "robustness"))
     if not runs and not classic:
         raise SystemExit(f"Nothing in {runs_dir}; run classic.py or train.py first.")
+    warnings = check_same_hardware(runs, bench, args.allow_mixed) if runs else []
     out.mkdir(parents=True, exist_ok=True)
 
     sources = confusion_sources(runs, classic)
     write_top_confusions(sources, out)
     write_pipelines(runs, classic, zeroshot, out)
     if runs:
-        write_comparison(runs, bench, out)
+        write_comparison(runs, bench, out, warnings)
         write_per_class({**runs, **({"classic": classic} if classic else {})}, out)
     if classic:
         write_ablation(classic, runs_dir, out)
