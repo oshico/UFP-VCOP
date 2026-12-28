@@ -16,7 +16,7 @@ vcop/data.py           split loading, leakage check, decoding, temporal sampling
 vcop/classic/          lecture pipeline: segmentation.py, descriptors.py, features.py
 vcop/degrade.py        degradations, repairs and probes used by the robustness evaluation
 vcop/model.py          VideoMAE + Linear(768, 10), k-block unfreezing, optimiser groups
-vcop/device.py         device choice (CUDA / ROCm / XPU / CPU), precision, memory stats, run folder
+vcop/device.py         device choice (CUDA / XPU / CPU), precision, memory stats, run folder
 vcop/utils.py          config overrides, seeding, environment info
 check_env.py           validate a machine in seconds: backend, GPU, drivers, one training step
 classic.py             hand-crafted features + SVM / Random Forest / ANN / k-NN (CPU)
@@ -28,8 +28,8 @@ train.py               train on train, model selection on validation (test is ne
 infer.py               top-3 predictions on sample videos (Kinetics head or trained head)
 benchmark.py           GPU cost of one training step per k on synthetic batches (no dataset)
 report.py              runs/<machine>/ -> results/: comparison table, confusion matrices, curves
-scripts/get_ucf101.py  download UCF101 and extract the 10 classes (any OS; .sh = same, kept)
-scripts/run_all.py     everything above, in order (any OS; .sh = same, kept)
+scripts/get_ucf101.py  download UCF101 and extract the 10 classes (.sh = same, kept)
+scripts/run_all.py     everything above, in order (.sh = same, kept)
 notebooks/             colab_milestone2_v2.ipynb: revised Milestone 2 on Colab
                        colab_milestone2.ipynb: first version, kept with its original outputs
 results/               tables, figures and raw metrics of the runs (committed)
@@ -37,33 +37,31 @@ results/               tables, figures and raw metrics of the runs (committed)
 
 ## Setup
 
-`mise.toml` pins Python 3.12 (same as Colab) and uv; `uv.lock` pins every dependency, with one
-PyTorch build per backend (all torch 2.16.0, so machines differ only by hardware). Pick exactly
-one backend: `cpu`, `cuda`, `rocm` or `xpu`. Then validate the machine before downloading data:
-`check_env.py` prints the backend, GPU, driver and precision and runs a few training steps of
-VideoMAE-base on random tensors (no dataset, no checkpoint download).
+Supported: **Google Colab** and **Linux PCs** with an NVIDIA GPU (CUDA), an Intel Arc GPU (XPU) or
+CPU only. `mise.toml` pins Python 3.12 (same as Colab) and uv; `uv.lock` pins every dependency,
+with one PyTorch build per backend (all torch 2.16.0, so machines differ only by hardware).
+Validate a machine before downloading data: `check_env.py` prints the backend, GPU, driver and
+precision and runs a few training steps of VideoMAE-base on random tensors (no dataset, no
+checkpoint download).
 
 ```bash
 mise trust && mise install   # Python + uv; .venv is created and auto-activated in the repo
-mise run setup <backend>     # uv sync --locked --extra <backend>
+mise run setup <backend>     # cuda | xpu | cpu   (= uv sync --locked --extra <backend>)
 mise run check               # python check_env.py   (must end with "OK  <backend> | <GPU> | <precision>")
 mise run data                # python scripts/get_ucf101.py data   (~6.5 GB, resumes if interrupted)
 ```
-Without mise: `uv sync --locked --extra <backend>`, then `uv run python check_env.py`.
 
-| Target | Backend | Requirements (Linux) | Precision chosen |
-|---|---|---|---|
-| **Colab** (GPU runtime) | CUDA | Nothing to install, see below | fp16 + GradScaler on T4, bf16 on L4/A100 |
-| **NVIDIA** PC | `cuda` (CUDA 13.2) | NVIDIA driver >= 580 (`nvidia-smi`); Turing (GTX 16xx, RTX 20xx) or newer. Arch: `nvidia-open` | Compute capability >= 8: bf16, else fp16 + GradScaler |
-| **AMD** PC | `rocm` (ROCm 10.2) | amdgpu kernel driver (in the kernel) and your user in the `render` and `video` groups; the ROCm libraries come with the wheels. AMD lists RX 9000 and RX 7000 (7900/7800/7700/7600) cards, not RX 6000 consumer cards | bf16 if the GPU supports it natively, else fp16 + GradScaler |
-| **Intel Arc** PC | `xpu` | Level Zero GPU runtime. Arch: `intel-compute-runtime` + `level-zero-loader`, kernel driver `xe`. PyTorch lists Arc A/B-series and Core Ultra graphics, Ubuntu 24.04/26.04 and Windows 11 | bf16 if supported natively, else fp16 + GradScaler |
-| **CPU** only | `cpu` | none (tests, smoke runs, the lecture pipeline) | fp32 |
+| Target | Backend | System requirements (Arch Linux) | Precision | Install size |
+|---|---|---|---|---|
+| **Colab** (GPU runtime) | preinstalled | none, see below | fp16 + GradScaler on T4, bf16 on L4/A100 | - |
+| **NVIDIA** (tested target: GTX 1650 Super) | `cuda` (CUDA 13.2) | `nvidia-open`, driver >= 580 (`nvidia-smi`); Turing (GTX 16xx, RTX 20xx) or newer | compute capability >= 8: bf16, else fp16 + GradScaler | ~6 GB |
+| **Intel Arc** (tested target: B580) | `xpu` | `intel-compute-runtime` + `level-zero-loader`; kernel driver `xe` | bf16 if natively supported, else fp16 + GradScaler | ~8 GB |
+| **CPU** only | `cpu` | none (tests, smoke runs, the lecture pipeline) | fp32 | ~1 GB |
 
-Not supported: ROCm on Windows through this lock (AMD only ships a separate, older PyTorch for
-Windows), Intel integrated graphics older than Arc/Core Ultra (e.g. UHD 620: use `cpu`), NVIDIA
-GPUs older than Turing with CUDA 13. `device: auto` in the config picks CUDA/ROCm, then XPU, then
-CPU; force one with `--set device=cuda|rocm|xpu|cpu`. A requested GPU that is not usable is an
-error, never a silent fall-back to CPU.
+`device: auto` in the config picks CUDA, then XPU, then CPU; force one with
+`--set device=cuda|xpu|cpu`. A requested GPU that is not usable is an error with a hint (wrong
+PyTorch build, or driver not visible), never a silent fall-back to CPU. Intel integrated graphics
+older than Arc / Core Ultra (e.g. UHD 620) are not supported by PyTorch: use `cpu`.
 
 **Colab (GPU runtime).** Use the preinstalled torch/transformers instead of syncing a second
 copy (~3 GB); the versions actually used are logged in every `metrics.json`.
@@ -75,9 +73,6 @@ copy (~3 GB); the versions actually used are logged in every `metrics.json`.
 ```
 Keep the videos on the local Colab disk (`/content`), not read directly from Drive, which is
 much slower. To skip re-downloading, archive `data/UCF-101` to Drive once and copy it back.
-
-**Windows (untested).** The Python scripts have no bash dependency and the `cuda`, `xpu` and `cpu`
-extras have Windows wheels; extraction needs `tar.exe` (built in) or 7-Zip.
 
 ## Run
 
@@ -132,7 +127,7 @@ should be predicted correctly. If they are not, the pipeline is wrong.
 | Schedule | 1 epoch linear warm-up + cosine, max 10 epochs, grad clip 1.0 | |
 | Batch | 8, no accumulation | Fits a T4 in fp16 for k ≤ 2; Colab's 2 CPUs (video decoding) are the bottleneck |
 | Selection | Lowest val loss, early stopping patience 3, min. decrease 0.01 | Val accuracy is saturated from epoch 1 and cannot choose an epoch (see below). Accuracy is still the metric reported |
-| Precision | fp16 + GradScaler on T4 / GTX 16xx, bf16 on Ampere+; AMD/Intel: bf16 if natively supported | Recommended mixed precision; fp32 on CPU |
+| Precision | fp16 + GradScaler on T4 / GTX 1650 Super, bf16 on Ampere+ and Arc B580 | Recommended mixed precision; fp32 on CPU |
 | Seed | 42 | GPU kernels are not fully deterministic |
 
 These values are a starting point and may only be changed based on **validation** results.
