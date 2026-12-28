@@ -16,7 +16,9 @@ vcop/data.py           split loading, leakage check, decoding, temporal sampling
 vcop/classic/          lecture pipeline: segmentation.py, descriptors.py, features.py
 vcop/degrade.py        degradations, repairs and probes used by the robustness evaluation
 vcop/model.py          VideoMAE + Linear(768, 10), k-block unfreezing, optimiser groups
+vcop/device.py         device choice (CUDA / ROCm / XPU / CPU), precision, memory stats, run folder
 vcop/utils.py          config overrides, seeding, environment info
+check_env.py           validate a machine in seconds: backend, GPU, drivers, one training step
 classic.py             hand-crafted features + SVM / Random Forest / ANN / k-NN (CPU)
 zeroshot.py            VideoMAE with its original Kinetics head: accuracy before any training
 robustness.py          all trained models on degraded / repaired / probe validation clips
@@ -25,9 +27,9 @@ tests/                 HOG, LBP, Otsu, morphology... against the worked examples
 train.py               train on train, model selection on validation (test is never read)
 infer.py               top-3 predictions on sample videos (Kinetics head or trained head)
 benchmark.py           GPU cost of one training step per k on synthetic batches (no dataset)
-report.py              runs/ -> results/: comparison table, confusion matrices, curves
-scripts/get_ucf101.sh  download UCF101 and extract the 10 classes
-scripts/run_all.sh     everything above, in order
+report.py              runs/<machine>/ -> results/: comparison table, confusion matrices, curves
+scripts/get_ucf101.py  download UCF101 and extract the 10 classes (any OS; .sh = same, kept)
+scripts/run_all.py     everything above, in order (any OS; .sh = same, kept)
 notebooks/             colab_milestone2_v2.ipynb: revised Milestone 2 on Colab
                        colab_milestone2.ipynb: first version, kept with its original outputs
 results/               tables, figures and raw metrics of the runs (committed)
@@ -35,25 +37,47 @@ results/               tables, figures and raw metrics of the runs (committed)
 
 ## Setup
 
-**Local (mise + uv).** `mise.toml` pins Python 3.12 (same as Colab) and uv; `uv.lock` pins every
-dependency.
+`mise.toml` pins Python 3.12 (same as Colab) and uv; `uv.lock` pins every dependency, with one
+PyTorch build per backend (all torch 2.16.0, so machines differ only by hardware). Pick exactly
+one backend: `cpu`, `cuda`, `rocm` or `xpu`. Then validate the machine before downloading data:
+`check_env.py` prints the backend, GPU, driver and precision and runs a few training steps of
+VideoMAE-base on random tensors (no dataset, no checkpoint download).
+
 ```bash
 mise trust && mise install   # Python + uv; .venv is created and auto-activated in the repo
-mise run setup               # uv sync --locked
-mise run data                # download UCF101, extract the 10 classes into data/
+mise run setup <backend>     # uv sync --locked --extra <backend>
+mise run check               # python check_env.py   (must end with "OK  <backend> | <GPU> | <precision>")
+mise run data                # python scripts/get_ucf101.py data   (~6.5 GB, resumes if interrupted)
 ```
-On Linux, PyPI's torch wheels include CUDA. On a machine without an NVIDIA GPU the code runs on
-CPU, which is fine for the sanity check and smoke tests but not for the real runs.
+Without mise: `uv sync --locked --extra <backend>`, then `uv run python check_env.py`.
+
+| Target | Backend | Requirements (Linux) | Precision chosen |
+|---|---|---|---|
+| **Colab** (GPU runtime) | CUDA | Nothing to install, see below | fp16 + GradScaler on T4, bf16 on L4/A100 |
+| **NVIDIA** PC | `cuda` (CUDA 13.2) | NVIDIA driver >= 580 (`nvidia-smi`); Turing (GTX 16xx, RTX 20xx) or newer. Arch: `nvidia-open` | Compute capability >= 8: bf16, else fp16 + GradScaler |
+| **AMD** PC | `rocm` (ROCm 10.2) | amdgpu kernel driver (in the kernel) and your user in the `render` and `video` groups; the ROCm libraries come with the wheels. AMD lists RX 9000 and RX 7000 (7900/7800/7700/7600) cards, not RX 6000 consumer cards | bf16 if the GPU supports it natively, else fp16 + GradScaler |
+| **Intel Arc** PC | `xpu` | Level Zero GPU runtime. Arch: `intel-compute-runtime` + `level-zero-loader`, kernel driver `xe`. PyTorch lists Arc A/B-series and Core Ultra graphics, Ubuntu 24.04/26.04 and Windows 11 | bf16 if supported natively, else fp16 + GradScaler |
+| **CPU** only | `cpu` | none (tests, smoke runs, the lecture pipeline) | fp32 |
+
+Not supported: ROCm on Windows through this lock (AMD only ships a separate, older PyTorch for
+Windows), Intel integrated graphics older than Arc/Core Ultra (e.g. UHD 620: use `cpu`), NVIDIA
+GPUs older than Turing with CUDA 13. `device: auto` in the config picks CUDA/ROCm, then XPU, then
+CPU; force one with `--set device=cuda|rocm|xpu|cpu`. A requested GPU that is not usable is an
+error, never a silent fall-back to CPU.
 
 **Colab (GPU runtime).** Use the preinstalled torch/transformers instead of syncing a second
 copy (~3 GB); the versions actually used are logged in every `metrics.json`.
 ```bash
 !git clone https://github.com/<group>/<repo>.git && cd <repo>
 !pip install -q av
-!bash scripts/get_ucf101.sh data
+!python check_env.py
+!python scripts/get_ucf101.py data
 ```
 Keep the videos on the local Colab disk (`/content`), not read directly from Drive, which is
 much slower. To skip re-downloading, archive `data/UCF-101` to Drive once and copy it back.
+
+**Windows (untested).** The Python scripts have no bash dependency and the `cuda`, `xpu` and `cpu`
+extras have Windows wheels; extraction needs `tar.exe` (built in) or 7-Zip.
 
 ## Run
 
@@ -61,14 +85,17 @@ much slower. To skip re-downloading, archive `data/UCF-101` to Drive once and co
 python infer.py --split validation --n 8              # 1. sanity check   (mise run sanity)
 python train.py --set k=0 debug_per_class=4 epochs=2  # 2. smoke test     (mise run train k=0 debug_per_class=4 epochs=2)
 python train.py --set k=0                             # 3. strategy A     (mise run train k=0)
-python infer.py --split validation --n 8 --weights runs/k0/best.pt
+python infer.py --split validation --n 8 --weights runs/<machine>/k0/best.pt
 python -m pytest -q tests                             # 4. our descriptors vs. the slides
 python classic.py                                     # 5. lecture pipeline (mise run classic)
-bash scripts/run_all.sh                               # everything, including robustness + report
+python scripts/run_all.py                             # everything, including robustness + report
 ```
-Any config key can be overridden with `--set key=value`. Each run writes to `runs/k<k>/`:
+Any config key can be overridden with `--set key=value`. Each run writes to
+`runs/<machine>/k<k>/`, where `<machine>` is the GPU name (e.g. `nvidia-geforce-gtx-1650-super`,
+`intel-arc-b580`, `tesla-t4`) or `cpu-<model>` (config key `run_tag`; `--set run_tag=` gives the
+old flat `runs/k<k>/`). Runs from different machines therefore never overwrite each other:
 `best.pt` (only the trained weights: head + unfrozen blocks, a few KB for k=0) and
-`metrics.json` (config, library versions, GPU, total/trainable parameters, epochs run, best
+`metrics.json` (config, library versions, backend, GPU, precision, driver, total/trainable parameters, epochs run, best
 epoch, training time and time per epoch, time spent waiting for data, peak GPU memory,
 per-epoch history, validation per-class report and confusion matrix), plus
 `val_predictions.csv` (true class, prediction and confidence of every validation video, for
@@ -77,14 +104,17 @@ the error analysis).
 **Everything in one command** (same overrides apply to all three strategies, so `k` stays the
 only variable; run all three on the same GPU type):
 ```bash
-bash scripts/run_all.sh                     # real runs -> runs/ and results/
-bash scripts/run_all.sh epochs=10           # shorter, if the session time is limited
-RUNS=runs_smoke OUT=results_smoke bash scripts/run_all.sh debug_per_class=4 epochs=2   # smoke test
+python scripts/run_all.py                   # real runs -> runs/<machine>/ and results/
+python scripts/run_all.py epochs=10         # shorter, if the session time is limited
+python scripts/run_all.py --runs runs_smoke --out results_smoke debug_per_class=4 epochs=2   # smoke test
 ```
 It runs `train.py` for k=0,1,2, then `benchmark.py` (GPU cost per training step on random
 tensors of the real input shape, with no video decoding) and `report.py`, which writes
 `results/comparison.md`, `per_class.md`, `top_confusions.md`, `confusion_k*.png`, `curves.png`
 and copies the raw `metrics.json`. The Colab version is `notebooks/colab_milestone2_v2.ipynb`.
+`bash scripts/run_all.sh ...` (and `RUNS=... OUT=...`) still works and calls the Python script.
+`report.py` refuses to compare k runs whose backend, GPU or precision differ (`--allow-mixed`
+writes the tables anyway, with a warning on top).
 
 Step 1 checks the preprocessing before any training: with the original Kinetics-400 head,
 classes that also exist in Kinetics (playing guitar, playing violin, brushing teeth, push up)
@@ -102,7 +132,7 @@ should be predicted correctly. If they are not, the pipeline is wrong.
 | Schedule | 1 epoch linear warm-up + cosine, max 10 epochs, grad clip 1.0 | |
 | Batch | 8, no accumulation | Fits a T4 in fp16 for k ≤ 2; Colab's 2 CPUs (video decoding) are the bottleneck |
 | Selection | Lowest val loss, early stopping patience 3, min. decrease 0.01 | Val accuracy is saturated from epoch 1 and cannot choose an epoch (see below). Accuracy is still the metric reported |
-| Precision | fp16 + GradScaler on T4, bf16 on Ampere+ | Recommended mixed precision |
+| Precision | fp16 + GradScaler on T4 / GTX 16xx, bf16 on Ampere+; AMD/Intel: bf16 if natively supported | Recommended mixed precision; fp32 on CPU |
 | Seed | 42 | GPU kernels are not fully deterministic |
 
 These values are a starting point and may only be changed based on **validation** results.
@@ -230,7 +260,8 @@ All values come from **validation**; nothing here was computed on the test split
 - **Peak memory** in `metrics.json` also includes the validation passes; the synthetic benchmark
   isolates the training step.
 - **Hardware.** fp16 (T4) and bf16 (L4/A100) are not comparable; all three strategies must run in
-  the same GPU type. GPU kernels are not fully deterministic, so repeated runs differ slightly.
+  the same GPU type (`report.py` checks the backend, GPU and precision recorded in every
+  `metrics.json`). GPU kernels are not fully deterministic, so repeated runs differ slightly.
 - **One configuration for every k** (learning rates were not tuned per strategy), as the
   assignment asks; the blocks' learning rate (5e-5) may favour or hurt k=1,2 and is a candidate
   for a documented follow-up experiment, separate from the main one.
