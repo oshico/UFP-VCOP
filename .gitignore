@@ -8,3 +8,4 @@ __pycache__/
 mise.local.toml
 runs_*/
 results_*/
+!results_seed1/
