@@ -2,11 +2,12 @@
 
 VCOP 2026/27 (UFP). Effect of unfreezing the last *k* ∈ {0, 1, 2} Transformer blocks of
 `MCG-NJU/videomae-base-finetuned-kinetics` on accuracy and compute cost.
-**Current state: Milestone 2, revised after feedback.** The first version reached 100 % validation
+**Current state: experiments finished on validation (seeds 42 and 1); final test evaluation ready to
+run (`evaluate_test.py`).** The first version reached 100 % validation
 accuracy for every k, which compares nothing. This version adds (1) a pipeline built only with the
 techniques of the lectures, (2) a measurement of what the checkpoint knows before any training and
 (3) a robustness evaluation with the image operations of the lectures. The test split is still
-untouched. Portuguese guide with the slide -> code map: `docs/GUIA.md`.
+unused. Portuguese guide with the slide -> code map: `docs/GUIA.md`.
 
 ```
 pyproject.toml         dependencies (uv.lock pins exact versions); mise.toml: Python, uv, tasks
@@ -25,6 +26,7 @@ robustness.py          all trained models on degraded / repaired / probe validat
 visualize.py           step-by-step figure of the lecture pipeline; gallery of errors
 tests/                 HOG, LBP, Otsu, morphology... against the worked examples of the slides
 train.py               train on train, model selection on validation (test is never read)
+evaluate_test.py       final evaluation on the test split, all seeds, run once -> results/test/
 infer.py               top-3 predictions on sample videos (Kinetics head or trained head)
 benchmark.py           GPU cost of one training step per k on synthetic batches (no dataset)
 report.py              runs/<machine>/ -> results/: comparison table, confusion matrices, curves
@@ -32,7 +34,8 @@ scripts/get_ucf101.py  download UCF101 and extract the 10 classes (.sh = same, k
 scripts/run_all.py     everything above, in order (.sh = same, kept)
 notebooks/             colab_milestone2_v2.ipynb: revised Milestone 2 on Colab
                        colab_milestone2.ipynb: first version, kept with its original outputs
-results/               tables, figures and raw metrics of the runs (committed)
+results/               tables, figures and raw metrics, seed 42 (committed); results/test/: final test
+results_seed1/         the same for seed 1
 ```
 
 ## Setup
@@ -128,14 +131,14 @@ should be predicted correctly. If they are not, the pipeline is wrong.
 | Batch | 8, no accumulation | Fits a T4 in fp16 for k ≤ 2; Colab's 2 CPUs (video decoding) are the bottleneck |
 | Selection | Lowest val loss, early stopping patience 3, min. decrease 0.01 | Val accuracy is saturated from epoch 1 and cannot choose an epoch (see below). Accuracy is still the metric reported |
 | Precision | fp16 + GradScaler on T4 / GTX 1650 Super, bf16 on Ampere+ and Arc B580 | Recommended mixed precision; fp32 on CPU |
-| Seed | 42 | GPU kernels are not fully deterministic |
+| Seed | 42 and 1 | GPU kernels are not fully deterministic |
 
 These values are a starting point and may only be changed based on **validation** results.
 
 ## Methodological safeguards
 
 - `test.csv` is only read for its file names, to assert that no UCF101 group (same actor and
-  scene) appears in more than one split. Its videos are not loaded until the final evaluation.
+  scene) appears in more than one split. Its videos are only loaded by `evaluate_test.py`.
 - Class labels come from the UCF101 file names and the fixed class order in the config, so
   label ids are identical in every split and run.
 - `blocks[len(blocks) - k:]` is used instead of `blocks[-k:]`, which would unfreeze the whole
@@ -177,10 +180,58 @@ the same pixels. Three questions:
 3. **What does the model look at?** Static clip, shuffled frames, background only, foreground only,
    greyscale. The last two masks come from our segmentation, so their quality depends on it.
 
-## Milestone 2 — revised results
+## Validation results (seeds 42 and 1)
 
-Not in the repository yet: run `notebooks/colab_milestone2_v2.ipynb` and commit `results/`
-(`pipelines.md`, `comparison.md`, `classic_ablation.md`, `robustness.md` and the figures).
+199 videos, Intel Arc B580, bf16. Full tables in `results/` (seed 42) and `results_seed1/`.
+Accuracy in %, seed 42 / seed 1:
+
+| Model | Clean videos | Mean over the degraded videos |
+|---|---|---|
+| Lecture pipeline | 66.3 / 69.3 | 33.3 / 34.1 |
+| VideoMAE without training (Kinetics head) | 91.5 (no random seed involved) | not measured |
+| VideoMAE k=0 | 99.5 / 99.5 | 93.2 / 93.5 |
+| VideoMAE k=1 | 100 / 99.5 | 94.0 / 93.7 |
+| VideoMAE k=2 | 100 / 100 | 94.4 / 93.7 |
+
+| Cost of one training step (synthetic batch) | k=0 | k=1 | k=2 |
+|---|---|---|---|
+| Time (ms) | 65 | 80 | 95 |
+| Peak memory (GB) | 0.68 | 0.97 | 1.39 |
+
+- **Why the first version was "too perfect".** The checkpoint already solves 91.5 % of the videos
+  before any training; only the names of the classes had to be learned.
+- **No clear effect of k on accuracy, a clear effect on cost.** k=2 costs about 45 % more time per
+  step and twice the memory of k=0, for differences of at most one video on clean clips and about
+  one point on degraded ones.
+- **A difference that did not survive the second seed.** With strong salt and pepper, k=2 was the
+  best with seed 42 (70.4 vs. 63.8 for k=0) and the worst with seed 1 (58.3 vs. 61.3).
+- **Lecture filters.** The median filter repairs strong salt and pepper (up to 99.5 %); Laplacian
+  sharpening after blur makes VideoMAE worse.
+- **Little use of the order of the frames.** Shuffled clips still give 100 %. Background only
+  (about 95 %) beats foreground only (about 70 %), which suggests the scene matters, but still parts
+  of the person can remain in the "background", so this is not a proof.
+- **Lecture pipeline.** It scores 100 % on train, so it overfits. It mostly confuses the face
+  actions and Typing.
+
+## Final evaluation on test (protocol fixed before running it)
+
+- **Models:** k=0, 1, 2 and the lecture pipeline of seeds 42 and 1, as selected on validation (or by
+  cross-validation), and VideoMAE without training. Clean clips only. Nothing is chosen afterwards.
+- **Main metric:** accuracy, mean of the seeds, with a 95 % interval from a bootstrap of UCF101
+  groups (clips of one group share actor and scene). Also macro-F1, precision/recall/F1 per class,
+  confusion matrices, train/validation/test comparison and the list of failed videos.
+- **Rule for claiming an effect of k:** the interval of the difference excludes 0 and the sign is
+  the same in both seeds. Otherwise we report that no difference was found.
+
+```bash
+python evaluate_test.py --runs runs runs_seed1 --rehearsal   # validation only -> results_rehearsal/
+python evaluate_test.py --runs runs runs_seed1               # test -> results/test/
+```
+Run it on the machine that holds `runs/` and `runs_seed1/`. Every model must first reproduce its
+recorded validation accuracy, otherwise the script stops before reading the test. `protocol.json`
+stores the hash of the weights; a second evaluation with other weights is refused.
+
+**Test results:** not available yet.
 
 ## Milestone 2 — first version (validation only)
 
@@ -232,12 +283,12 @@ What this run does and does not show:
 
 All values come from **validation**; nothing here was computed on the test split.
 
-## Known problems and limitations (Milestone 2)
+## Known problems and limitations
 
 - **Small, saturated validation set.** 199 videos from 4 groups per class: one video is 0.5 pp
   of accuracy, and all strategies already score 100 %, so validation cannot tell them apart
-  (see the results above). Only seed 42 is used; any difference found later on the test split
-  should be checked with other seeds before claiming that one k is better.
+  (see the results above). Two seeds were run: enough to discard an apparent difference, not
+  enough to demonstrate a small one.
 - **Stopping rule changed.** The first version selected by accuracy and broke ties by loss, so
   the number of epochs (7/13/17) depended on tiny loss differences. Now: lowest validation loss,
   ignoring decreases below 0.01. The same rule is applied to every k.
