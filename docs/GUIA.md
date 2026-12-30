@@ -58,13 +58,19 @@ O VideoMAE **não** foi trocado pelo pipeline clássico: o enunciado (secções 
 
 Não usados, por não servirem este problema: calibração de câmara e stereo (MB, MC; há uma só câmara, desconhecida), Hough, watershed e deteção com caixas (o UCF101-10 só tem uma etiqueta por vídeo, sem caixas).
 
-## 4. Como correr
+## 4. O que falta correr: avaliação final no teste
 
-1. Colocar estes ficheiros no repositório e fazer push (de preferência em vários commits e pelos dois elementos: o histórico conta para a nota).
-2. Abrir `notebooks/colab_milestone2_v2.ipynb` no Colab com GPU, confirmar o endereço na variável `REPO` e correr tudo por ordem.
-3. Descarregar `results.zip` e fazer commit da pasta `results/`.
+Só no PC que tem as pastas `runs/` e `runs_seed1/` (os pesos não estão no GitHub):
 
-O conjunto de teste continua por abrir; fica para a entrega final.
+```bash
+python evaluate_test.py --runs runs runs_seed1 --rehearsal   # ensaio, só com validação
+python evaluate_test.py --runs runs runs_seed1               # a sério -> results/test/
+```
+
+1. **Correr o ensaio primeiro.** Faz tudo igual, mas com a validação. Os números têm de coincidir com os que já temos.
+2. **Fazer commit do código antes da avaliação a sério**, para o histórico mostrar que o protocolo foi fixado antes.
+3. **Correr a sério uma vez** e não mudar mais nada. O script recusa uma segunda avaliação com outros pesos.
+4. **Fazer commit de `results/`** (inclui `results/test/`) e de `results_seed1/`.
 
 ### 4.1 Correr num PC Linux (NVIDIA, Intel Arc ou só CPU)
 
@@ -90,15 +96,28 @@ python scripts/run_all.py      # tudo; teste rápido: --runs runs_smoke --out re
 - **Comparar k=0, 1, 2 só na mesma GPU.** A GTX 1650 Super treina em fp16 e a B580 em bf16: misturá-las confundiria o efeito de k com o do hardware. O `report.py` recusa runs de GPUs ou precisões diferentes (`--allow-mixed` gera as tabelas na mesma, com aviso).
 - `num_workers` (2, por causa do Colab) pode subir num PC para descodificar mais depressa, mas muda a sequência aleatória do aumento de dados: usar o mesmo valor nas três estratégias.
 
-## 5. Como ler os resultados
+## 5. O que os resultados dizem
 
-- **`pipelines.md`**: técnicas das aulas, rede sem treino e k=0,1,2, lado a lado. Se a rede sem treino já for alta, está explicado o 100 %.
-- **`classic_ablation.md`**: que características valem mais. Comparar `appearance` com `motion_all`: se a aparência ganhar por muito, o sistema reconhece sobretudo o cenário.
-- **`errors_classic.png`**: a principal figura para discutir causas visuais e temporais dos erros.
-- **`robustness.md`**: `background_only` alto significa que o modelo acerta sem ver a ação; `static` ou `shuffled` altos, que quase não usa o tempo.
-- Um vídeo vale 0,5 pontos percentuais (199 vídeos). Diferenças de 1 ou 2 pontos entre k não provam nada com uma só seed.
+Validação, 199 vídeos, seed 42 / seed 1, em %:
 
-Se as curvas de k=0,1,2 ficarem juntas também nos vídeos degradados, isso é um resultado: descongelar blocos não compensa o custo neste problema.
+| Modelo | Vídeos limpos | Média nos degradados |
+|---|---|---|
+| Pipeline das aulas | 66,3 / 69,3 | 33,3 / 34,1 |
+| VideoMAE sem treino | 91,5 | não medido |
+| k=0 | 99,5 / 99,5 | 93,2 / 93,5 |
+| k=1 | 100 / 99,5 | 94,0 / 93,7 |
+| k=2 | 100 / 100 | 94,4 / 93,7 |
+
+- **Podemos afirmar:** o modelo já vinha a acertar 91,5 % antes do treino; k=2 custa cerca de 45 % mais tempo por passo e o dobro da memória de k=0; não encontrámos ganho claro de accuracy.
+- **Não podemos afirmar:** que k=2 é mais robusto. A vantagem na seed 42 com muito sal e pimenta (70,4 contra 63,8) inverteu-se na seed 1 (58,3 contra 61,3).
+- **91,5 % nas duas execuções não é confirmação:** o teste sem treino não usa números aleatórios, por isso dá sempre o mesmo.
+
+Ficheiros de `results/test/`, depois da avaliação final:
+
+- **`comparison.md`**: a tabela pedida no enunciado e as diferenças entre k, com a coluna "Supported?".
+- **`train_val_test.md`**: treino, validação e teste lado a lado, para discutir overfitting.
+- **`videomae_errors.md`**: vídeos em que o VideoMAE falha. Se falham em todas as execuções, a causa está no vídeo; se falham só numa, é mais provável ser acaso do treino.
+- **`per_class.md`**, `confusion_*.png`, `errors_*.png`: métricas por classe, matrizes e exemplos.
 
 ## 6. Perguntas prováveis na defesa
 
@@ -119,3 +138,9 @@ Se as curvas de k=0,1,2 ficarem juntas também nos vídeos degradados, isso é u
 **Porque não equalizar R, G e B em separado?** Altera as cores (M4 s.75). Equaliza-se só o V.
 
 **Porque mudaram o critério de paragem?** Com a accuracy a 100 % desde a primeira época, só o acaso na loss decidia quantas épocas corriam (7, 13 e 17). Agora usa-se a loss de validação e ignoram-se descidas inferiores a 0,01.
+
+**Porquê um intervalo de confiança por grupos?** Os 371 vídeos de teste vêm de 70 grupos (7 por classe), e os clips de um grupo têm a mesma pessoa e cenário. Contá-los como 371 observações independentes daria um intervalo demasiado estreito.
+
+**Como garantem que não usaram o teste para escolher?** O protocolo e a regra para aceitar uma diferença estão no README antes da avaliação, e o `protocol.json` guarda a data, o commit e o hash dos pesos.
+
+**Se todos os k dão quase o mesmo, o que concluíram?** Que nestas 10 classes k=0 chega: a representação do Kinetics já as separa, e descongelar blocos só aumentou o custo de forma clara. Não prova que k seja irrelevante noutros dados.

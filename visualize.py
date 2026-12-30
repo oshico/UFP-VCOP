@@ -78,8 +78,12 @@ def steps_figure(cfg, out):
 
 
 def errors_figure(cfg, run, out, n):
-    """One video per confusion, most frequent confusions first, then two correct examples."""
-    df = pd.read_csv(Path(run) / "val_predictions.csv")
+    """One video per confusion, most frequent confusions first, then two correct examples.
+
+    run: a run folder (its validation predictions) or a predictions_<name>.csv of evaluate_test.py.
+    """
+    run = Path(run)
+    df = pd.read_csv(run if run.suffix == ".csv" else run / "val_predictions.csv")
     wrong = df[df.cls != df.pred]
     print(f"{len(wrong)} errors of {len(df)}")
     pairs = wrong.groupby(["cls", "pred"]).agg(path=("path", "first"), count=("path", "size"))
@@ -101,8 +105,9 @@ def errors_figure(cfg, run, out, n):
         row[0].set_ylabel(text, fontsize=7, color="tab:red" if r.cls != r.pred else "tab:green")
     axes[0][4].set_title("Motion image", fontsize=8)
     fig.tight_layout(pad=0.4)
-    name = out / f"errors_{Path(run).name}.png"
+    name = out / f"errors_{run.stem.removeprefix('predictions_')}.png"
     fig.savefig(name, dpi=130)
+    plt.close(fig)
     print(name)
 
 

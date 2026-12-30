@@ -275,7 +275,7 @@ def plot_robustness(rob, out, plt):
     plt.close(fig)
 
 
-def plot_confusions(sources, out, plt):
+def plot_confusions(sources, out, plt, title="Validation"):
     for name, (classes, cm, acc) in sources.items():
         norm = cm / np.maximum(cm.sum(1, keepdims=True), 1)
         fig, ax = plt.subplots(figsize=(7.5, 6.5))
@@ -289,7 +289,8 @@ def plot_confusions(sources, out, plt):
                             color="white" if norm[i, j] > 0.5 else "black", fontsize=8)
         ax.set_xlabel("Predicted")
         ax.set_ylabel("True")
-        ax.set_title(f"Validation confusion matrix, {name} (acc {acc:.3f}; colour = row-normalised)")
+        ax.set_title(f"Confusion matrix, {name}, {title.lower()} (acc {acc:.3f}; colour = row-normalised)",
+                     fontsize=10)
         fig.colorbar(im, ax=ax, fraction=0.046)
         fig.tight_layout()
         fig.savefig(out / f"confusion_{name.replace('=', '')}.png", dpi=150)

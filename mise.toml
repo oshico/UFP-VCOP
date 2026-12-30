@@ -42,6 +42,10 @@ run = "python robustness.py"
 description = "GPU cost of one training step per k, on synthetic batches"
 run = "python benchmark.py"
 
+[tasks.rehearse]
+description = "Final evaluation rehearsed on validation (the test is not read)"
+run = "python evaluate_test.py --runs runs runs_seed1 --rehearsal"
+
 [tasks.report]
 description = "Tables and figures from runs/ into results/"
 run = "python report.py"
